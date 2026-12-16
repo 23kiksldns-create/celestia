@@ -201,13 +201,13 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pip
-          key: ${{ runner.os }}-pip-celestia-v1
+          key: ${{ runner.os }}-pip-celestia-v2
 
       - name: Install Python deps
-        run: python3 -m pip install --quiet zstandard pillow numpy
+        run: python3 -m pip install --quiet zstandard pillow numpy scipy
 
       - name: Cache Playwright package & browsers
-        if: matrix.task != 'build-media' && matrix.task != 'rgs-10k'
+        if: matrix.task != 'build-media' && matrix.task != 'build-audio' && matrix.task != 'rgs-10k'
         uses: actions/cache@v4
         with:
           path: |
@@ -217,7 +217,7 @@ jobs:
           key: ${{ runner.os }}-playwright-${{ env.PW_VERSION }}-v1
 
       - name: Install Playwright & browsers (chromium, webkit)
-        if: matrix.task != 'build-media' && matrix.task != 'rgs-10k'
+        if: matrix.task != 'build-media' && matrix.task != 'build-audio' && matrix.task != 'rgs-10k'
         run: |
           mkdir -p .ci-pw
           if [ ! -d ".ci-pw/node_modules/playwright" ]; then
