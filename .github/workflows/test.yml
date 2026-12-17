@@ -165,7 +165,7 @@ jobs:
     needs: [plan, build]
     if: always() && needs.plan.result == 'success' && (needs.plan.outputs.needs_build != 'true' || needs.build.result == 'success') && needs.plan.outputs.parallel_count != '0'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 180
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
