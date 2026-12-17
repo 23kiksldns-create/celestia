@@ -155,10 +155,10 @@ jobs:
 
       - name: Pack deterministic frontend.zip
         run: |
-          mkdir -p .dist-zip
-          (cd apps/slot/build && zip -qr -X "$GITHUB_WORKSPACE/.dist-zip/frontend.zip" .)
-          shasum -a 256 .dist-zip/frontend.zip | awk '{print $1 "  frontend.zip"}' > .dist-zip/frontend.zip.sha256
-          cat .dist-zip/frontend.zip.sha256
+          mkdir -p dist-zip
+          (cd apps/slot/build && zip -qr -X "$GITHUB_WORKSPACE/dist-zip/frontend.zip" .)
+          shasum -a 256 dist-zip/frontend.zip | awk '{print $1 "  frontend.zip"}' > dist-zip/frontend.zip.sha256
+          cat dist-zip/frontend.zip.sha256
 
       - name: Upload built frontend
         uses: actions/upload-artifact@v4
@@ -171,7 +171,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: celestia-frontend-zip
-          path: .dist-zip/
+          path: dist-zip/
           retention-days: 7
 
   run:
