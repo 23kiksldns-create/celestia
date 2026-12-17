@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       plan:
-        description: 'Plan name from qa/ci/PLANS.json (e.g. build-media, smoke, quick-qa, full, clean-passes, safari)'
+        description: 'Plan name from qa/ci/PLANS.json (e.g. build-media, smoke, quick-qa, full, clean-passes, admission, safari)'
         required: true
         default: 'smoke'
         type: string
@@ -115,16 +115,16 @@ jobs:
           EOF
 
   build:
-    name: Build Frontend (pixi-svelte + apps/slot)
+    name: Build Frontend (pixi-svelte + apps/slot + frontend.zip)
     needs: plan
     if: needs.plan.outputs.needs_build == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - name: Ensure zstd
+      - name: Ensure zstd & zip
         run: |
-          if ! command -v zstd >/dev/null 2>&1; then
-            sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd
+          if ! command -v zstd >/dev/null 2>&1 || ! command -v zip >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends zstd zip
           fi
 
       - name: Download & unpack snapshot
@@ -153,12 +153,26 @@ jobs:
       - name: Build pixi-svelte and apps/slot
         run: node scripts/build-slot.mjs --with-pixi
 
+      - name: Pack deterministic frontend.zip
+        run: |
+          mkdir -p .dist-zip
+          (cd apps/slot/build && zip -qr -X "$GITHUB_WORKSPACE/.dist-zip/frontend.zip" .)
+          shasum -a 256 .dist-zip/frontend.zip | awk '{print $1 "  frontend.zip"}' > .dist-zip/frontend.zip.sha256
+          cat .dist-zip/frontend.zip.sha256
+
       - name: Upload built frontend
         uses: actions/upload-artifact@v4
         with:
           name: celestia-build
           path: apps/slot/build/
-          retention-days: 1
+          retention-days: 7
+
+      - name: Upload frontend.zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: celestia-frontend-zip
+          path: .dist-zip/
+          retention-days: 7
 
   run:
     name: Task · ${{ matrix.task }}
@@ -171,11 +185,11 @@ jobs:
       max-parallel: ${{ fromJSON(inputs.parallel || '4') }}
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
-      - name: Ensure zstd & ffmpeg
+      - name: Ensure zstd, ffmpeg & unzip
         run: |
           if [ "${{ runner.os }}" = "Linux" ]; then
-            if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1; then
-              sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg zstd
+            if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v zstd >/dev/null 2>&1 || ! command -v unzip >/dev/null 2>&1; then
+              sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg zstd unzip zip
             fi
           else
             if ! command -v zstd >/dev/null 2>&1; then brew install zstd; fi
@@ -197,6 +211,16 @@ jobs:
         with:
           name: celestia-build
           path: apps/slot/build
+
+      - name: Unpack committed DELIVERY/FINAL/frontend.zip when needs_build is false
+        if: needs.plan.outputs.needs_build != 'true'
+        run: |
+          if [ -f "DELIVERY/FINAL/frontend.zip" ]; then
+            rm -rf apps/slot/build
+            mkdir -p apps/slot/build
+            unzip -qo DELIVERY/FINAL/frontend.zip -d apps/slot/build
+            echo "Unpacked committed DELIVERY/FINAL/frontend.zip sha256=$(shasum -a 256 DELIVERY/FINAL/frontend.zip | cut -d' ' -f1)"
+          fi
 
       - name: Setup Node 22
         uses: actions/setup-node@v4
@@ -249,6 +273,41 @@ jobs:
           CI_RUNNER: ${{ matrix.runner }}
           CI_RUN_ID: ${{ github.run_id }}
         run: bash qa/ci/run.sh "${{ matrix.task }}"
+
+      - name: Compute 17f proof digests (task)
+        id: proof
+        if: always()
+        run: |
+          if [ -f "ci-results/${{ matrix.task }}/ADMISSION.json" ]; then
+            echo "adm_found=true" >> "$GITHUB_OUTPUT"
+            echo "adm_path=ci-results/${{ matrix.task }}/ADMISSION.json" >> "$GITHUB_OUTPUT"
+            echo "adm_digest=$(shasum -a 256 "ci-results/${{ matrix.task }}/ADMISSION.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "adm_found=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f "ci-results/${{ matrix.task }}/INDEPENDENT.json" ]; then
+            echo "ind_found=true" >> "$GITHUB_OUTPUT"
+            echo "ind_path=ci-results/${{ matrix.task }}/INDEPENDENT.json" >> "$GITHUB_OUTPUT"
+            echo "ind_digest=$(shasum -a 256 "ci-results/${{ matrix.task }}/INDEPENDENT.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ind_found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload ADMISSION proof artifact (av-sha256)
+        if: always() && steps.proof.outputs.adm_found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.adm_digest }}
+          path: ${{ steps.proof.outputs.adm_path }}
+          retention-days: 14
+
+      - name: Upload INDEPENDENT proof artifact (av-sha256)
+        if: always() && steps.proof.outputs.ind_found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.ind_digest }}
+          path: ${{ steps.proof.outputs.ind_path }}
+          retention-days: 14
 
       - name: Upload ci-results (${{ matrix.task }})
         if: always()
@@ -311,6 +370,41 @@ jobs:
           CI_RUNNER: ${{ matrix.runner }}
           CI_RUN_ID: ${{ github.run_id }}
         run: bash qa/ci/run.sh "${{ matrix.task }}"
+
+      - name: Compute 17f proof digests (post)
+        id: proof
+        if: always()
+        run: |
+          if [ -f "ci-results/${{ matrix.task }}/ADMISSION.json" ]; then
+            echo "adm_found=true" >> "$GITHUB_OUTPUT"
+            echo "adm_path=ci-results/${{ matrix.task }}/ADMISSION.json" >> "$GITHUB_OUTPUT"
+            echo "adm_digest=$(shasum -a 256 "ci-results/${{ matrix.task }}/ADMISSION.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "adm_found=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -f "ci-results/${{ matrix.task }}/INDEPENDENT.json" ]; then
+            echo "ind_found=true" >> "$GITHUB_OUTPUT"
+            echo "ind_path=ci-results/${{ matrix.task }}/INDEPENDENT.json" >> "$GITHUB_OUTPUT"
+            echo "ind_digest=$(shasum -a 256 "ci-results/${{ matrix.task }}/INDEPENDENT.json" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          else
+            echo "ind_found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload ADMISSION proof artifact (av-sha256)
+        if: always() && steps.proof.outputs.adm_found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.adm_digest }}
+          path: ${{ steps.proof.outputs.adm_path }}
+          retention-days: 14
+
+      - name: Upload INDEPENDENT proof artifact (av-sha256)
+        if: always() && steps.proof.outputs.ind_found == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: av-${{ steps.proof.outputs.ind_digest }}
+          path: ${{ steps.proof.outputs.ind_path }}
+          retention-days: 14
 
       - name: Upload ci-results (${{ matrix.task }})
         if: always()
