@@ -91,6 +91,11 @@ jobs:
               except Exception:
                   pass
 
+          macos_count = sum(1 for t in (tasks + post_tasks) if "macos" in t["runner"])
+          if macos_count > 1:
+              print(f"ERROR: §13 allows at most 1 macos-latest task per run (got {macos_count})", file=sys.stderr)
+              sys.exit(1)
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"matrix={json.dumps({'include': tasks}, separators=(',', ':'))}\n")
               fh.write(f"post_matrix={json.dumps({'include': post_tasks}, separators=(',', ':'))}\n")
@@ -158,6 +163,7 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJson(needs.plan.outputs.matrix) }}
     steps:
       - name: Ensure zstd & ffmpeg
@@ -256,6 +262,7 @@ jobs:
     timeout-minutes: 20
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix: ${{ fromJson(needs.plan.outputs.post_matrix) }}
     steps:
       - name: Ensure zstd
