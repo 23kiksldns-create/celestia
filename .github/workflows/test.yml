@@ -177,7 +177,7 @@ jobs:
   run:
     name: Task · ${{ matrix.task }}
     needs: [plan, build]
-    if: always() && needs.plan.result == 'success' && (needs.plan.outputs.needs_build != 'true' || needs.build.result == 'success') && needs.plan.outputs.parallel_count != '0'
+    if: "!cancelled() && !failure() && needs.plan.result == 'success' && (needs.plan.outputs.needs_build != 'true' || needs.build.result == 'success') && needs.plan.outputs.parallel_count != '0'"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 180
     strategy:
@@ -256,7 +256,7 @@ jobs:
         run: |
           mkdir -p .ci-pw
           if [ ! -d ".ci-pw/node_modules/playwright" ]; then
-            npm --prefix .ci-pw init -y >/dev/null 2>&1 || true
+            if [ ! -f .ci-pw/package.json ]; then echo '{"name":"ci-pw","private":true}' >.ci-pw/package.json; fi
             npm --prefix .ci-pw install --no-audit --no-fund "playwright@${PW_VERSION}" "playwright-core@${PW_VERSION}"
           fi
           if [ "${{ runner.os }}" = "Linux" ]; then
@@ -272,11 +272,60 @@ jobs:
           CI_COMMIT: ${{ needs.plan.outputs.commit }}
           CI_RUNNER: ${{ matrix.runner }}
           CI_RUN_ID: ${{ github.run_id }}
-        run: bash qa/ci/run.sh "${{ matrix.task }}"
+          QA_TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$(mktemp "$RUNNER_TEMP/qa-output.XXXXXXXX")"
+          bash qa/ci/run.sh "$QA_TASK" 2>&1 | tee "$log_file"
+          python3 - "$log_file" <<'PY_QA'
+          import json, os, pathlib, re, sys
+          failed = False
+          def reject(where):
+              global failed
+              failed = True
+              print("::error::pass=false in " + where)
+          def scan(obj, where):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if k.lower() == "pass" and v is False:
+                          reject(where)
+                      scan(v, where)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      scan(item, where)
+          # Scan the current task's structured results and raw output, including pretty JSON.
+          pattern = re.compile(rb"""(?<![\w-])["']?pass["']?\s*:\s*false\b""", re.I)
+          def check_log(p):
+              with p.open('rb') as f:
+                  carry = b''
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      data = carry + chunk
+                      if pattern.search(data):
+                          reject("task output")
+                          break
+                      carry = data[-512:]
+          check_log(pathlib.Path(sys.argv[1]))
+          for p in pathlib.Path("ci-results").rglob("*"):
+              if p.is_symlink() or not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              if ext == ".json":
+                  with p.open(encoding="utf-8-sig") as f:
+                      scan(json.load(f), "JSON result")
+              elif ext in (".jsonl", ".ndjson"):
+                  with p.open(encoding="utf-8-sig") as f:
+                      for line in f:
+                          if line.strip():
+                              scan(json.loads(line), "JSONL result")
+              elif ext in (".log", ".txt"):
+                  check_log(p)
+          sys.exit(int(failed))
+          PY_QA
 
       - name: Compute 17f proof digests (task)
         id: proof
-        if: always()
+        if: success()
         run: |
           if [ -f "ci-results/${{ matrix.task }}/ADMISSION.json" ]; then
             echo "adm_found=true" >> "$GITHUB_OUTPUT"
@@ -294,7 +343,7 @@ jobs:
           fi
 
       - name: Upload ADMISSION proof artifact (av-sha256)
-        if: always() && steps.proof.outputs.adm_found == 'true'
+        if: success() && steps.proof.outputs.adm_found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: av-${{ steps.proof.outputs.adm_digest }}
@@ -302,7 +351,7 @@ jobs:
           retention-days: 14
 
       - name: Upload INDEPENDENT proof artifact (av-sha256)
-        if: always() && steps.proof.outputs.ind_found == 'true'
+        if: success() && steps.proof.outputs.ind_found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: av-${{ steps.proof.outputs.ind_digest }}
@@ -321,7 +370,7 @@ jobs:
   post:
     name: Post · ${{ matrix.task }}
     needs: [plan, run]
-    if: always() && needs.plan.outputs.has_post == 'true' && needs.plan.result == 'success'
+    if: "!cancelled() && !failure() && needs.plan.outputs.has_post == 'true' && needs.plan.result == 'success' && (needs.run.result == 'success' || needs.plan.outputs.parallel_count == '0')"
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -369,11 +418,60 @@ jobs:
           CI_COMMIT: ${{ needs.plan.outputs.commit }}
           CI_RUNNER: ${{ matrix.runner }}
           CI_RUN_ID: ${{ github.run_id }}
-        run: bash qa/ci/run.sh "${{ matrix.task }}"
+          QA_TASK: ${{ matrix.task }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          log_file="$(mktemp "$RUNNER_TEMP/qa-output.XXXXXXXX")"
+          bash qa/ci/run.sh "$QA_TASK" 2>&1 | tee "$log_file"
+          python3 - "$log_file" <<'PY_QA'
+          import json, os, pathlib, re, sys
+          failed = False
+          def reject(where):
+              global failed
+              failed = True
+              print("::error::pass=false in " + where)
+          def scan(obj, where):
+              if isinstance(obj, dict):
+                  for k, v in obj.items():
+                      if k.lower() == "pass" and v is False:
+                          reject(where)
+                      scan(v, where)
+              elif isinstance(obj, list):
+                  for item in obj:
+                      scan(item, where)
+          # Scan the current task's structured results and raw output, including pretty JSON.
+          pattern = re.compile(rb"""(?<![\w-])["']?pass["']?\s*:\s*false\b""", re.I)
+          def check_log(p):
+              with p.open('rb') as f:
+                  carry = b''
+                  for chunk in iter(lambda: f.read(1024*1024), b''):
+                      data = carry + chunk
+                      if pattern.search(data):
+                          reject("task output")
+                          break
+                      carry = data[-512:]
+          check_log(pathlib.Path(sys.argv[1]))
+          for p in pathlib.Path("ci-results").rglob("*"):
+              if p.is_symlink() or not p.is_file():
+                  continue
+              ext = p.suffix.lower()
+              if ext == ".json":
+                  with p.open(encoding="utf-8-sig") as f:
+                      scan(json.load(f), "JSON result")
+              elif ext in (".jsonl", ".ndjson"):
+                  with p.open(encoding="utf-8-sig") as f:
+                      for line in f:
+                          if line.strip():
+                              scan(json.loads(line), "JSONL result")
+              elif ext in (".log", ".txt"):
+                  check_log(p)
+          sys.exit(int(failed))
+          PY_QA
 
       - name: Compute 17f proof digests (post)
         id: proof
-        if: always()
+        if: success()
         run: |
           if [ -f "ci-results/${{ matrix.task }}/ADMISSION.json" ]; then
             echo "adm_found=true" >> "$GITHUB_OUTPUT"
@@ -391,7 +489,7 @@ jobs:
           fi
 
       - name: Upload ADMISSION proof artifact (av-sha256)
-        if: always() && steps.proof.outputs.adm_found == 'true'
+        if: success() && steps.proof.outputs.adm_found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: av-${{ steps.proof.outputs.adm_digest }}
@@ -399,7 +497,7 @@ jobs:
           retention-days: 14
 
       - name: Upload INDEPENDENT proof artifact (av-sha256)
-        if: always() && steps.proof.outputs.ind_found == 'true'
+        if: success() && steps.proof.outputs.ind_found == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: av-${{ steps.proof.outputs.ind_digest }}
